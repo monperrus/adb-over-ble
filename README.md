@@ -62,6 +62,20 @@ that ran the commands itself would only have its own permissions.
 - `adb tcpip 5555` makes adbd listen on every interface, **Wi-Fi included**, protected by the adb key
   only. `adb usb` or a reboot ends it.
 
+## In a sandbox
+
+Where Bluetooth sockets are refused, a program outside the sandbox can open the channels. `bleadb` uses it when
+`BLUETOOTH_CHANNELS` names its Unix socket, with one connection per channel and one line of JSON per message:
+
+```
+bleadb -> {"receive_mtu": 4096}
+bleadb <- {"psm": 128}
+bleadb <- {"address": "AA:BB:CC:DD:EE:FF"}   with the connected L2CAP socket (SCM_RIGHTS), or {"error": "..."}
+```
+
+That program must require `BT_SECURITY_HIGH`. `bleadb` still advertises over the system D-Bus itself. If only some
+local ports are open, choose one with `bleadb shell --port`, and one for the adb server with `ANDROID_ADB_SERVER_PORT`.
+
 ## Limits
 
 - Measured on one pair of devices, a Pixel 7 Pro (Android 17) and a computer with an Intel controller

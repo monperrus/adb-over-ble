@@ -50,7 +50,7 @@ def _shell(args: argparse.Namespace) -> int:
     def connect() -> socket.socket:
         return ready.pop() if ready else _ble.connect(args.timeout, args.address)
 
-    return run_adb(args.adb, Tunnel(connect, _ble.packet_size), ["shell", *args.command])
+    return run_adb(args.adb, Tunnel(connect, _ble.packet_size, args.port), ["shell", *args.command])
 
 
 def _tunnel(args: argparse.Namespace) -> int:
@@ -80,6 +80,7 @@ def _parser() -> argparse.ArgumentParser:
 
     shell = commands.add_parser("shell", parents=[common], help="run a command on the phone")
     shell.add_argument("--adb", default="adb", help="adb program to use")
+    shell.add_argument("--port", type=int, default=0, help="local TCP port (default: any)")
     shell.add_argument(
         "command", nargs=argparse.REMAINDER, help="command (none: interactive shell)"
     )

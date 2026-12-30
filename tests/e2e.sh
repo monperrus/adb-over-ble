@@ -1,8 +1,9 @@
 #!/bin/sh
 # Acceptance check on a real phone running the app. Prints one line per check, exits 1 if any fails.
-# Usage: tests/e2e.sh   (BLEADB overrides the bleadb program)
+# Usage: tests/e2e.sh   (BLEADB overrides the bleadb program, PORT the local TCP port: any by default)
 set -u
 bleadb=${BLEADB:-bleadb}
+port=${PORT:-0}
 dir=$(mktemp -d)
 pid=
 trap '[ -z "$pid" ] || kill "$pid"; rm -rf "$dir"' EXIT
@@ -11,11 +12,11 @@ check() { # NAME EXPECTED ACTUAL
     if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected '$2', got '$3'"; failed=1; fi
 }
 
-check "runs as the shell user" 2000 "$($bleadb shell id -u)"
-$bleadb shell exit 7
+check "runs as the shell user" 2000 "$($bleadb shell --port "$port" id -u)"
+$bleadb shell --port "$port" exit 7
 check "exit status comes back" 7 $?
 
-$bleadb tunnel --port 0 >"$dir/tunnel" &
+$bleadb tunnel --port "$port" >"$dir/tunnel" &
 pid=$!
 i=0
 while [ ! -s "$dir/tunnel" ] && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done

@@ -8,9 +8,12 @@ the phone's key: the connection then never opens.
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import secrets
 import socket
 import struct
+from collections.abc import Callable
 from typing import Annotated
 
 from dbus_fast import BusType, DBusError, PropertyAccess, Variant
@@ -26,6 +29,9 @@ MAX_PACKET = 4096
 
 ADVERTISEMENT_PATH = "/net/monperrus/bleadb/request"
 ADVERTISING_INTERVAL_MS = 100
+
+BROKER_VARIABLE = "BLUETOOTH_CHANNELS"
+"""Names the Unix socket of a program that opens the channels, for a sandbox without Bluetooth."""
 
 
 def request_payload(psm: int, nonce: bytes) -> bytes:
@@ -93,9 +99,60 @@ def _accept(listener: socket.socket, timeout: float, address: str | None) -> soc
         channel.close()
 
 
+def _broker_answer(line: bytes) -> dict[str, object]:
+    if not line:
+        raise OSError("the channel broker hung up")
+    answer: dict[str, object] = json.loads(line)
+    if "error" in answer:
+        raise OSError(f"channel broker: {answer['error']}")
+    return answer
+
+
+def _ask_broker(broker: socket.socket, timeout: float) -> int:
+    """Have the broker listen; return the L2CAP port."""
+    broker.settimeout(timeout)
+    broker.sendall(json.dumps({"receive_mtu": MAX_PACKET}).encode() + b"\n")
+    psm = _broker_answer(broker.recv(400))["psm"]
+    assert isinstance(psm, int)
+    return psm
+
+
+def _connect_broker(path: str, timeout: float) -> tuple[socket.socket, int]:
+    broker = socket.socket(socket.AF_UNIX)
+    try:
+        broker.connect(path)
+        return broker, _ask_broker(broker, timeout)
+    except BaseException:
+        broker.close()
+        raise
+
+
+def _accept_from_broker(
+    broker: socket.socket, timeout: float, address: str | None
+) -> socket.socket:
+    """Receive the connected channel. The broker checks the pairing, as `_listen` does."""
+    broker.settimeout(timeout)
+    line, descriptors, _, _ = socket.recv_fds(broker, 400, 1)
+    peer = str(_broker_answer(line)["address"])
+    channel = socket.socket(fileno=descriptors[0])
+    if address is not None and peer.upper() != address.upper():
+        channel.close()
+        raise OSError(f"{peer} answered, not {address}")
+    channel.settimeout(None)
+    return channel
+
+
 async def _request_channel(timeout: float, address: str | None) -> socket.socket:
-    with _listen() as listener:
-        payload = request_payload(listener.getsockname()[1], secrets.token_bytes(4))
+    accept: Callable[[socket.socket, float, str | None], socket.socket]
+    if path := os.environ.get(BROKER_VARIABLE):
+        listener, psm = _connect_broker(path, timeout)
+        accept = _accept_from_broker
+    else:
+        listener = _listen()
+        psm = listener.getsockname()[1]
+        accept = _accept
+    with listener:
+        payload = request_payload(psm, secrets.token_bytes(4))
         bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
         try:
             bus.export(ADVERTISEMENT_PATH, _Request(payload))
@@ -104,7 +161,7 @@ async def _request_channel(timeout: float, address: str | None) -> socket.socket
             proxy = bus.get_proxy_object("org.bluez", adapter, introspection)
             manager = proxy.get_interface("org.bluez.LEAdvertisingManager1")
             await manager.call_register_advertisement(ADVERTISEMENT_PATH, {})  # type: ignore[attr-defined]
-            return await asyncio.to_thread(_accept, listener, timeout, address)
+            return await asyncio.to_thread(accept, listener, timeout, address)
         finally:
             bus.disconnect()  # BlueZ stops advertising when its client leaves.
 

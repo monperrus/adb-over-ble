@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import threading
@@ -94,6 +95,46 @@ def _assert_closed(connect: Callable[[], socket.socket]) -> None:
 
 def test_request_payload_is_port_then_id() -> None:
     assert _ble.request_payload(0x80, b"abcd") == b"\x80\x00abcd"
+
+
+def _broker(last: dict[str, object]) -> socket.socket:
+    """Connect to a channel broker that ends with the given answer; its channel echoes."""
+    client, session = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+
+    def serve() -> None:
+        with session:
+            assert json.loads(session.recv(400)) == {"receive_mtu": _ble.MAX_PACKET}
+            session.sendall(b'{"psm": 128}\n')
+            host, phone = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with host:
+                descriptors = [] if "error" in last else [host.fileno()]
+                socket.send_fds(session, [json.dumps(last).encode() + b"\n"], descriptors)
+        _echo(phone, [])
+
+    threading.Thread(target=serve, daemon=True).start()
+    return client
+
+
+def test_broker_hands_over_a_working_channel() -> None:
+    with _broker({"address": "AA:BB:CC:DD:EE:FF"}) as broker:
+        assert _ble._ask_broker(broker, 5) == 128
+        with _ble._accept_from_broker(broker, 5, "aa:bb:cc:dd:ee:ff") as channel:
+            channel.sendall(b"ping")
+            assert channel.recv(100) == b"ping"
+
+
+@pytest.mark.parametrize(
+    ("last", "message"),
+    [
+        ({"error": "no approved device"}, "no approved device"),
+        ({"address": "11:22:33:44:55:66"}, "11:22:33:44:55:66 answered"),
+    ],
+)
+def test_broker_refusals_are_errors(last: dict[str, object], message: str) -> None:
+    with _broker(last) as broker:
+        assert _ble._ask_broker(broker, 5) == 128
+        with pytest.raises(OSError, match=message):
+            _ble._accept_from_broker(broker, 5, "AA:BB:CC:DD:EE:FF")
 
 
 def _fake_adb(tmp_path: Path, connect_output: str) -> str:
